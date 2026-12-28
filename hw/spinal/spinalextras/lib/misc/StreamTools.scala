@@ -285,11 +285,67 @@ class StreamFragmentGather[T <: Data](dataType : HardType[T], gatherCount : Int)
   output.payload.nextStates(gatherCount - 1).has_value := !flush
 
   output.valid := (io.input.valid && registers(0).has_value) || flush
-  io.input.ready := (output.ready || !registers(0).has_value)
+  // While flush is draining the previous fragment's tail, registers(0..) are being
+  // compacted towards the front by the flush shift below. If a new fragment were
+  // accepted here too, its value would land in registers(gatherCount-1) via the same
+  // shift this cycle, landing ahead of the not-yet-drained empty slots left behind by
+  // the flush and leaving a gap in has_value. So block new input until flush completes.
+  io.input.ready := (output.ready || !registers(0).has_value) && !flush
 
-  output.last := flush && !registers(1).has_value
+  // A short packet (fewer than gatherCount fragments) can leave its only data sitting
+  // behind registers(1) when flush starts, e.g. registers = [F,F,T]. Checking only
+  // registers(1) would call that state "last" immediately, clearing flush before the
+  // real data has actually reached the front -- re-opening io.input.ready while stale
+  // data is still mid-flush and producing a gap once new input lands in the back. The
+  // flush is only truly on its last beat once none of the tail behind the front holds
+  // a value; computed as a reduction tree, no adder needed.
+  val flushTailHasValue = (1 until gatherCount).foldLeft(False)((acc, i) => acc || registers(i).has_value)
+  output.last := flush && !flushTailHasValue
 
   io.output <> output.discardWhen(!registers(0).has_value)
+
+  // The occupied registers must form one contiguous run -- while filling, that run is a
+  // suffix ending at registers(gatherCount-1); while flush is draining, it's a prefix
+  // starting at registers(0). Either shape is fine, but a *gap* (an empty slot with an
+  // occupied slot on both sides) is never valid: it would mean has_value no longer
+  // reflects real occupancy, which is the entire point of avoiding a counter here.
+  override def formalComponentProperties(): Seq[FormalProperty] = new FormalProperties(this) {
+    for (i <- 0 until gatherCount - 1) {
+      when(registers(i).has_value && !registers(i + 1).has_value) {
+        for (j <- i + 2 until gatherCount) {
+          addFormalProperty(!registers(j).has_value,
+            s"registers($i) occupied with registers(${i + 1}) empty must not be followed by an occupied registers($j) (no gaps)")
+        }
+      }
+    }
+
+    // The no-gap check above is true of every reachable state, but it alone isn't strong
+    // enough for k-induction: it can't rule out an (unreachable) prefix-shaped state with
+    // the back empty while not flushing, e.g. [T,T,F]. Pushing (io.input.fire) only ever
+    // preserves contiguity when it starts from a suffix (occupancy reaching the back
+    // register) or empty -- which is exactly what every real !flush transition produces --
+    // so state that fact explicitly to close the induction gap.
+    when(!flush) {
+      for (i <- 0 until gatherCount - 1) {
+        addFormalProperty(!registers(i).has_value || registers(i + 1).has_value,
+          s"while not flushing, registers($i).has_value implies registers(${i + 1}).has_value (suffix-contiguous)")
+      }
+    }
+  }
+}
+
+class StreamFragmentGatherFormalTest extends AnyFunSuite with FormalTestSuite {
+  override def defaultDepth() = 10
+
+  formalTests().foreach(t => test(t._1) {
+    t._2()
+  })
+
+  override def generateRtl() = {
+    for (gatherCount <- Seq(2, 3, 4)) yield {
+      (s"StreamFragmentGather${gatherCount}", () => GeneralFormalDut(() => new StreamFragmentGather(Bits(8 bits), gatherCount)))
+    }
+  }
 }
 
 object StreamTools {
