@@ -37,6 +37,13 @@ class VariableWidthData[T <: Data](dataType : HardType[T],
     addFormalProperty(sizeInBits.resized <= width, "Size shouldn't exceed available bits")
     //addFormalProperty((payload >> size).orR === False, "Unused bits should be zero")
   }
+
+  // Without this, SpinalHDL's generic reflection-based Bundle clone (used internally by Stream
+  // combinators like .map/.translateWith/Mux, and by Vec's replicated-element constructors) can't
+  // reconstruct this Bundle -- its constructor params aren't exposed as accessible vals for it to read
+  // back out. That makes this type unusable anywhere those combinators are needed (a plain `io.output
+  // := someExistingInstance`-style connection never needs cloning and works fine either way).
+  override def clone: this.type = new VariableWidthData(dataType, variableGranularityBits, allowZeroSize).asInstanceOf[this.type]
 }
 
 class VariableWidthBytes[T <: Data](dataType : HardType[T], allowZeroSize : Boolean = false) extends VariableWidthData[T](dataType, 8, allowZeroSize) {
@@ -44,6 +51,8 @@ class VariableWidthBytes[T <: Data](dataType : HardType[T], allowZeroSize : Bool
     this.sizeCode := validBytes - 1
   }
   def validByteCount : UInt = this.sizeCode +^ 1
+
+  override def clone: this.type = new VariableWidthBytes(dataType, allowZeroSize).asInstanceOf[this.type]
 }
 
 object VariableWidthBytes {

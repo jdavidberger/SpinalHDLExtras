@@ -97,7 +97,7 @@ trait HasFormalProperties { self =>
    */
   protected def formalProperties() : Seq[FormalProperty]
 
-  if (!this.isInstanceOf[Component]) {
+  if (!this.isInstanceOf[Component] && Component.current != null) {
     println(s"Adding ${this} to component ${Component.current}@${Component.current.getInstanceCounter}")
     Component.current.addTag(new HasFormalAssertsTag(this))
   }
